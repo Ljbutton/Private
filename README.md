@@ -582,7 +582,7 @@ assets are replaced one at a time rather than all together.
   hung app rather than a slow one.
 
 GitHub's free macOS runners are Apple silicon by default, which is what the
-macOS build asks for (`macos-14`). Worth knowing if that ever has to change: a
+macOS build asks for (`macos-15`). Worth knowing if that ever has to change: a
 job asking for a retired runner label does not fail — it queues forever with
 nothing assigned to it, which reads as a slow build rather than an impossible
 one.

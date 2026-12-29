@@ -72,7 +72,7 @@ jobs:
             || inputs.targets == 'both' && '["windows","macos-arm"]'
             || '["windows"]') }}
 
-    # macos-14 is Apple silicon, which is the only Mac this builds for.
+    # macos-15 is Apple silicon, which is the only Mac this builds for.
     #
     # A GitHub-hosted Mac bills at ten times wall clock, which makes the
     # shortest job in this workflow the most expensive one in it by some
@@ -87,7 +87,7 @@ jobs:
     # registered; `mac-arm` is the one this expects.
     runs-on: >-
       ${{ matrix.target == 'windows' && 'windows-latest'
-          || (inputs.mac_runner == 'self-hosted' && 'mac-arm' || 'macos-14') }}
+          || (inputs.mac_runner == 'self-hosted' && 'mac-arm' || 'macos-15') }}
 
     steps:
       - uses: actions/checkout@v7
