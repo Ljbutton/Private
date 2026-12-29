@@ -198,7 +198,7 @@ def context(season: int, week: int) -> dict:
     """
     from . import db, scoreboard
     from .api import game_cards, latest_team_rows, team_rank_order
-    from .ml.train import load_report
+    from .ml.modelinfo import load_report
 
     games = []
     for card in game_cards(season, week):

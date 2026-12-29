@@ -31,6 +31,15 @@ hidden = [
     # import graph is worth trusting for a module the Assistant tab cannot
     # work without.
     "nflpicker.localmodel",
+    # The same reasoning, for the modelling pass. The process that serves the
+    # page no longer imports any of this at start-up -- that is the point --
+    # so every one of these is reached only from inside a function, and most
+    # only ever in the worker process. The packaged selftest starts a worker
+    # and has it import the lot, so an omission here is a red build.
+    "nflpicker.worker", "nflpicker.picks.assignment",
+    "nflpicker.ml.features", "nflpicker.ml.predict", "nflpicker.ml.train",
+    "nflpicker.ml.dataset", "nflpicker.sim.season",
+    "pandas", "joblib",
 ]
 if MACOS:
     # The Cocoa backend reaches the system frameworks through pyobjc, which

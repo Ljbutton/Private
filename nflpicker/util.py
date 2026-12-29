@@ -5,11 +5,24 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import math
+import sys
 from typing import Any
 
-import numpy as np
-
 UTC = dt.timezone.utc
+
+
+def _is_array(x) -> bool:
+    """Whether ``x`` is a numpy array, without importing numpy to ask.
+
+    This module is imported by the process that serves the page, and numpy was
+    its one heavy dependency: eighteen megabytes and forty milliseconds, paid
+    before the first request, to support an ``isinstance`` check that is only
+    ever true on the modelling path. If numpy has not been imported by
+    anybody, nothing can be an array of it -- so the question answers itself
+    from ``sys.modules`` and the import stays with the code that needs it.
+    """
+    numpy = sys.modules.get("numpy")
+    return numpy is not None and isinstance(x, numpy.ndarray)
 
 # Standard deviation of NFL final margins around the expected margin.  ~13.2 is
 # the long-run figure from historical scores; it is the single most important
@@ -179,7 +192,7 @@ def normal_cdf(x):
     ``math.erf`` is scalar-only, and the prediction path evaluates whole slates
     at once, so arrays take the vectorised branch.
     """
-    if isinstance(x, np.ndarray):
+    if _is_array(x):
         from scipy.special import ndtr
 
         return ndtr(x)
@@ -214,7 +227,7 @@ def normal_ppf(p: float) -> float:
 
 def margin_to_win_prob(margin, sd: float = MARGIN_SD):
     """P(team wins) given its projected scoring margin. Accepts arrays."""
-    if isinstance(margin, np.ndarray):
+    if _is_array(margin):
         return normal_cdf(margin / sd)
     return normal_cdf(float(margin) / sd)
 

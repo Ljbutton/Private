@@ -172,7 +172,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.014em; }
 ::selection { background: color-mix(in srgb, var(--series-1) 24%, transparent); }
 :focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--radius-sm); }
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; animation: none !important; }
+  *, *::before, *::after { transition: none !important; animation: none !important; }
 }
 a { color: var(--series-1); }
 
@@ -426,7 +426,7 @@ a { color: var(--series-1); }
 }
 .pulse {
   width: 6px; height: 6px; border-radius: 50%; background: var(--series-1);
-  animation: live-pulse 2.4s var(--ease) infinite;
+  --pulse-to: 3; --pulse-time: 2.4s;
 }
 /* The season and week selectors, full screen and the theme toggle sit on the
    title's line now. They used to hang under the clock, which pushed every
@@ -699,11 +699,38 @@ td.team { font-weight: 600; }
 .live-dot {
   display: inline-block; width: 7px; height: 7px; border-radius: 50%;
   background: var(--critical); margin-right: 6px; vertical-align: middle;
-  animation: live-pulse 2s var(--ease) infinite;
+  --pulse-to: 2.714; --pulse-time: 2s;
 }
+/* The pulse: a ring that grows six pixels out of the dot and fades.
+
+   It was a box-shadow animating its spread, and box-shadow is painted, not
+   composited -- so every frame of it was a style recalculation and a repaint
+   on the main thread, sixty times a second, for as long as the window was
+   open. The dot in the header is always there, so that was always: measured
+   on a throttled CPU it was most of what the idle page spent its time on.
+
+   Same ring, drawn so the compositor can animate it alone. ::before is a
+   disc the size of the dot that scales up and fades, which transform and
+   opacity can do without the main thread; ::after is the dot again, painted
+   over it, so the disc only ever shows as the ring around the edge -- which
+   is what a shadow's spread is. The order is the point: the two are painted
+   in that sequence, and the other way round the ring lies on top of the dot
+   and tints it, which on the green dot in the header is a brown one.
+   --pulse-to is the scale that takes the disc six pixels past the dot:
+   (size + 12) / size. */
+.pulse, .live-dot { position: relative; }
+.pulse::before, .live-dot::before,
+.pulse::after, .live-dot::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%;
+}
+.pulse::before, .live-dot::before {
+  background: color-mix(in srgb, var(--critical) 55%, transparent);
+  animation: live-pulse var(--pulse-time, 2s) var(--ease) infinite;
+}
+.pulse::after, .live-dot::after { background: inherit; }
 @keyframes live-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--critical) 55%, transparent); }
-  70%      { box-shadow: 0 0 0 6px transparent; }
+  0%, 100% { transform: scale(1); opacity: 1; }
+  70%      { transform: scale(var(--pulse-to, 2.714)); opacity: 0; }
 }
 /* A live game is marked, not alarmed. Tinting the whole border red made two
    in-progress games read as errors on an otherwise calm board, so the accent
@@ -912,7 +939,7 @@ td.team { font-weight: 600; }
   color: var(--text-secondary); display: inline-block; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; min-width: 0;
 }
-.gstate .live-dot { width: 6px; height: 6px; margin-right: 5px; }
+.gstate .live-dot { width: 6px; height: 6px; margin-right: 5px; --pulse-to: 3; }
 .gmoved {
   font-size: 9.5px; font-weight: 700; padding: 0 5px; border-radius: var(--radius-pill);
   cursor: help; white-space: nowrap; font-variant-numeric: tabular-nums;

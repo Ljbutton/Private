@@ -837,6 +837,31 @@ silently swallowed. The open page polls and re-renders on its own.
 
 ---
 
+## Running on a small machine
+
+The app is two processes. The one that serves the page needs a web framework
+and SQLite and nothing else. The modelling pass needs pandas, scikit-learn and
+scipy, which weigh several times what the rest of the app does and, once
+imported, are never given back. So the pass runs in a worker
+(`nflpicker/worker.py`) that starts when there is something to compute, stays
+up while there is more, and exits after two and a half quiet minutes.
+
+- **The pass only runs when something changed**, including at launch. A score,
+  a line, an injury, a new model or an updated build is a change; opening the
+  window is not.
+- **If the worker cannot start**, the pass runs in the main process.
+- **If it dies partway** (most likely killed for memory), the page keeps the
+  last good numbers and the next attempt waits five minutes, doubling to an
+  hour. It is never redone in the process that owns the window.
+- `NFLPICKER_WORKER=0` runs everything in one process. Its log is
+  `logs/worker.log` in the data directory.
+
+Two tests hold this in place: `tests/test_light_serving.py` fails if anything
+the page asks for imports a scientific library, and `tests/js/style.test.mjs`
+fails if an animation that never stops needs the main thread to run.
+
+---
+
 ## Demo mode
 
 `make demo` runs the entire app against a deterministic synthetic league: a
@@ -1209,6 +1234,7 @@ nflpicker/
   web/         dashboard (vanilla JS, no build step)
   stages.py    the source registry both of the below read from
   pipeline.py  refresh orchestration
+  worker.py    the modelling pass, in a process that exits when idle
   scheduler.py background jobs
   api.py       FastAPI
 ```

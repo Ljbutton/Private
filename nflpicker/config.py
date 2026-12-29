@@ -137,6 +137,11 @@ class Config:
     # running, which is a reasonable thing to want on a Sunday.
     auto_refresh: bool = field(
         default_factory=lambda: _bool("NFLPICKER_AUTO_REFRESH", False))
+    # Whether the app that serves the page hands the modelling pass to a
+    # worker process (see nflpicker/worker.py). On by default: it is what
+    # keeps the window at a few tens of megabytes instead of a few hundred.
+    # NFLPICKER_WORKER=0 runs everything in one process, as it used to.
+    worker: bool = field(default_factory=lambda: _bool("NFLPICKER_WORKER", True))
     # How much worse a fresh model may be before it is rejected. Walk-forward
     # MAE is computed over all history each time, and one week changes the
     # sample by about a third of a percent, so runs are comparable in practice;

@@ -17,7 +17,7 @@ from . import __version__, buildinfo, db, identity, licensing
 from .availability import is_notable_injury
 from .config import get_config
 from .market import movement
-from .ml.train import load_report
+from .ml.modelinfo import load_report, model_info
 from .pipeline import Pipeline
 from .scheduler import Scheduler
 from .teams import DIVISIONS, TEAMS, reference
@@ -26,6 +26,16 @@ from .util import MARGIN_SD, margin_to_win_prob, now_iso
 WEB_DIR = Path(__file__).parent / "web"
 
 log = logging.getLogger(__name__)
+
+
+def _model_block() -> dict:
+    info = model_info()
+    return {
+        "version": info["version"],
+        "trained": info["trained"],
+        "residual_sd": round(info["residual_sd"], 2),
+        "report": load_report(),
+    }
 
 
 def _sse(data: dict) -> str:
@@ -38,8 +48,21 @@ def _sse(data: dict) -> str:
     return f"data: {json.dumps(data)}\n\n"
 
 
-def create_app(*, start_scheduler: bool = True, bootstrap: bool = True) -> FastAPI:
-    pipeline = Pipeline()
+def create_served_app() -> FastAPI:
+    """The app as the real entry points run it: `serve` and the desktop window.
+
+    The only difference from `create_app()` is that the modelling pass goes to
+    a worker process. That is right for a server that stays up all day and
+    wrong for the tests, which build an app, patch something in this process
+    and expect the pass to see the patch -- so it is opt-in at the factory
+    rather than a default every caller inherits.
+    """
+    return create_app(offload=get_config().worker)
+
+
+def create_app(*, start_scheduler: bool = True, bootstrap: bool = True,
+               offload: bool = False) -> FastAPI:
+    pipeline = Pipeline(offload=offload)
     scheduler = Scheduler(pipeline)
 
     @contextlib.asynccontextmanager
@@ -64,6 +87,12 @@ def create_app(*, start_scheduler: bool = True, bootstrap: bool = True) -> FastA
             from . import localmodel
 
             localmodel.stop()
+        # Likewise the modelling worker, if one is up.
+        if offload:
+            with contextlib.suppress(Exception):
+                from . import worker
+
+                worker.stop()
 
     app = FastAPI(title="The Edge", version="0.1.0", lifespan=lifespan)
     app.state.pipeline = pipeline
@@ -150,12 +179,10 @@ def create_app(*, start_scheduler: bool = True, bootstrap: bool = True) -> FastA
                 "assistant_button": _setting_is_on("NFLPICKER_ASSISTANT_BUTTON"),
             },
             "odds_usage": odds_usage,
-            "model": {
-                "version": pipeline.predictor.version,
-                "trained": pipeline.predictor.trained,
-                "residual_sd": round(pipeline.predictor.residual_sd, 2),
-                "report": load_report(),
-            },
+            # Described, not loaded. Reading these off `pipeline.predictor`
+            # unpickled the model -- scikit-learn, scipy and all -- inside the
+            # one request the page waits on before it draws anything.
+            "model": _model_block(),
             "last_refresh": last_refresh,
             "last_recompute": db.get_meta("last_recompute"),
             "scheduler": scheduler.status(),

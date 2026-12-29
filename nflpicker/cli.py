@@ -47,7 +47,7 @@ def cmd_serve(args) -> int:
     if not cfg.has_odds_key and not cfg.demo:
         print("  note: no ODDS_API_KEY set — using ESPN's single consensus line only.")
     uvicorn.run(
-        "nflpicker.api:create_app",
+        "nflpicker.api:create_served_app",
         factory=True,
         host=host,
         port=port,

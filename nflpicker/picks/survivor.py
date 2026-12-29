@@ -6,8 +6,8 @@ So this does not pick a team — it plans a *path*.
 
 Choosing one team per week, each usable once, to maximise the chance of
 surviving every week is exactly a rectangular assignment problem: maximise
-Σ log P(win) over weeks × teams.  ``scipy.optimize.linear_sum_assignment``
-solves it optimally in milliseconds, so there is no reason to approximate.
+Σ log P(win) over weeks × teams.  A small exact solver (``assignment.py``)
+does it optimally in milliseconds, so there is no reason to approximate.
 """
 
 from __future__ import annotations
@@ -86,8 +86,10 @@ LAST_SURVIVOR_WEEK = 18
 def _solve(weeks: list[int], teams: list[str], prob: dict[tuple[int, str], float],
            forced: tuple[int, str] | None = None) -> tuple[list[tuple[int, str]], float] | None:
     """Optimal week→team assignment maximising the product of win probabilities."""
-    import numpy as np
-    from scipy.optimize import linear_sum_assignment
+    # Not scipy's: the same algorithm, ported, so that planning a survivor run
+    # does not import scipy and numpy into the process serving the page. See
+    # picks/assignment.py, and the test that holds the two to the same answer.
+    from .assignment import linear_sum_assignment
 
     if not weeks or not teams:
         return None
@@ -97,7 +99,7 @@ def _solve(weeks: list[int], teams: list[str], prob: dict[tuple[int, str], float
     # let the caller shorten the horizon deliberately.
     if len(teams) < len(weeks):
         return None
-    cost = np.full((len(weeks), len(teams)), INFEASIBLE)
+    cost = [[INFEASIBLE] * len(teams) for _ in weeks]
     for i, week in enumerate(weeks):
         # Tie-break toward surviving sooner. Two paths using the same teams have
         # the same survival product in any order, and the optimiser would other-
@@ -109,21 +111,21 @@ def _solve(weeks: list[int], teams: list[str], prob: dict[tuple[int, str], float
         for j, team in enumerate(teams):
             p = prob.get((week, team))
             if p is not None and p > MIN_PROB:
-                cost[i, j] = -math.log(p) * recency
+                cost[i][j] = -math.log(p) * recency
     if forced is not None:
         fw, ft = forced
         if fw in weeks and ft in teams:
             i, j = weeks.index(fw), teams.index(ft)
-            if cost[i, j] >= INFEASIBLE:
+            if cost[i][j] >= INFEASIBLE:
                 return None
             # Pin the choice by making every other option in that week impossible.
-            cost[i, :] = INFEASIBLE
-            cost[i, j] = -math.log(max(prob[(fw, ft)], MIN_PROB))
+            cost[i] = [INFEASIBLE] * len(teams)
+            cost[i][j] = -math.log(max(prob[(fw, ft)], MIN_PROB))
 
     rows, cols = linear_sum_assignment(cost)
     chosen: list[tuple[int, str]] = []
     for r, c in zip(rows, cols, strict=True):
-        if cost[r, c] >= INFEASIBLE:
+        if cost[r][c] >= INFEASIBLE:
             return None  # no feasible full path
         chosen.append((weeks[r], teams[c]))
     if len(chosen) != len(weeks):

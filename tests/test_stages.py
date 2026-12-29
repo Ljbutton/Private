@@ -6,6 +6,7 @@ the wiring itself rather than any one source.
 
 import pytest
 
+from nflpicker import db
 from nflpicker.config import get_config
 from nflpicker.pipeline import Pipeline
 from nflpicker.scheduler import Scheduler
@@ -289,3 +290,75 @@ def test_the_pass_comes_round_on_the_calendar_even_when_nothing_arrives(
 
     db.set_meta("last_recompute", None)
     assert pipeline.recompute_overdue(), "never run is always due"
+
+
+# --------------------------------------------------- launches, and the demo
+#
+# Two ways the expensive pass used to run when nothing had changed.
+
+def test_a_launch_fetches_but_leaves_the_pass_to_its_gate(pipeline, monkeypatch):
+    """Opening the app is not, by itself, a reason to replay the season."""
+    pipeline.refresh()                               # first run: everything
+    seen = {}
+    real = pipeline.refresh
+
+    def spy(stages=None, **kwargs):
+        seen["stages"], seen["kwargs"] = stages, kwargs
+        return real(stages, **kwargs)
+
+    monkeypatch.setattr(pipeline, "refresh", spy)
+    pipeline.bootstrap()
+    assert seen["stages"] == ["odds", "news", "recompute"]
+    assert seen["kwargs"].get("force_recompute") is False
+
+
+def test_a_launch_with_nothing_new_does_not_run_the_pass(pipeline, monkeypatch):
+    pipeline.refresh()
+    # Nothing arrives: the fetches find the database as they left it.
+    monkeypatch.setattr(pipeline, "refresh_odds", lambda result, force=False: None)
+    monkeypatch.setattr(pipeline, "refresh_news", lambda result: None)
+    before = db.get_meta("last_recompute")
+    out = pipeline.bootstrap()
+    assert out.stages["recompute"].get("skipped") is True
+    assert db.get_meta("last_recompute") == before
+
+
+def test_a_launch_still_runs_the_pass_when_something_did_arrive(pipeline, monkeypatch):
+    pipeline.refresh()
+    monkeypatch.setattr(pipeline, "refresh_news", lambda result: None)
+
+    def a_line_moved(result, force=False):
+        db.execute("UPDATE games SET home_score = COALESCE(home_score, 0) + 7, "
+                   "updated_at = '2031-01-01T00:00:00+00:00' WHERE game_id = "
+                   "(SELECT game_id FROM games WHERE status = 'final' LIMIT 1)")
+
+    monkeypatch.setattr(pipeline, "refresh_odds", a_line_moved)
+    out = pipeline.bootstrap()
+    assert out.stages["recompute"]["ok"] is True
+    assert not out.stages["recompute"].get("skipped")
+
+
+def test_an_updated_build_is_a_reason_to_recompute(pipeline, monkeypatch):
+    """A launch no longer forces a pass, so new code has to be able to ask."""
+    from nflpicker import pipeline as pipeline_module
+
+    pipeline.refresh()
+    settled = pipeline.recompute_fingerprint()
+    monkeypatch.setattr(pipeline_module, "_build_mark", lambda: "9.9:abc1234")
+    assert pipeline.recompute_fingerprint() != settled
+
+
+def test_the_demo_does_not_regenerate_its_statistics_every_minute(pipeline):
+    """It never recorded that the stage had run, so the stage was always due:
+    new timestamps each tick, a moved fingerprint, and the whole pass re-run
+    once a minute on a season that cannot change."""
+    pipeline.refresh()
+    assert pipeline.last_success("stats") is not None
+
+    stamp = db.query_one("SELECT MAX(updated_at) AS u FROM team_game_stats")["u"]
+    mark = pipeline.recompute_fingerprint()
+    out = pipeline.refresh()                         # the page's quiet tick
+    assert out.stages["stats"].get("skipped") is True
+    assert db.query_one("SELECT MAX(updated_at) AS u FROM team_game_stats")["u"] == stamp
+    assert pipeline.recompute_fingerprint() == mark
+    assert out.stages["recompute"].get("skipped") is True

@@ -132,7 +132,7 @@ class ServerThread:
     def start(self) -> str:
         import uvicorn
 
-        from .api import create_app
+        from .api import create_served_app
 
         # use_colors is pinned rather than left to uvicorn's default, which
         # is `sys.stdout.isatty()`. There is no terminal behind this window to
@@ -141,7 +141,7 @@ class ServerThread:
         # configure formatter 'default'". ensure_stdio() covers that at the
         # entry point; this makes the server independent of it either way.
         config = uvicorn.Config(
-            create_app(), host=self.host, port=self.port, log_level="warning",
+            create_served_app(), host=self.host, port=self.port, log_level="warning",
             use_colors=False,
         )
         self._server = uvicorn.Server(config)

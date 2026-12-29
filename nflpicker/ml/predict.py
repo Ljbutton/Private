@@ -30,9 +30,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..config import get_config
 from ..ratings.power import PowerRatings
 from ..util import MARGIN_SD, TOTAL_SD, margin_to_win_prob, over_prob
+from . import modelinfo
 from .features import MARKET_FEATURES, NUMERIC_FEATURES
 
 # Fallback weight for the market in the blended "fair" number, used only until
@@ -327,16 +327,21 @@ def _opt(value) -> float | None:
 
 
 def load_bundle(model_dir: Path | None = None) -> dict | None:
-    candidates = ([Path(model_dir)] if model_dir else get_config().model_dirs)
-    path = next((d / "models.joblib" for d in candidates
-                 if (d / "models.joblib").exists()), None)
+    path = modelinfo.bundle_path(model_dir)
     if path is None:
         return None
+    # Whatever this finds is written down for the processes that only need to
+    # know *what* the model is. Only for the app's own search path: a bundle
+    # loaded from a directory somebody named is not the one the app describes.
+    note = modelinfo.remember if model_dir is None else (lambda *_: None)
     try:
         import joblib
 
-        return joblib.load(path)
+        bundle = joblib.load(path)
+        note(bundle, path)
+        return bundle
     except Exception as exc:  # noqa: BLE001 - a stale artifact must not brick the app
+        note(None, path)
         # Falling back to power ratings is right; doing it silently is not. A
         # bundle pickled under a different scikit-learn is the likely cause, and
         # the only symptom would otherwise be the sidebar quietly reading

@@ -54,6 +54,30 @@ GAME_COLUMNS = [
 ]
 
 
+def _present(path: Path, wanted: list[str]) -> list[str] | None:
+    """The wanted columns this file actually has, or None to read them all.
+
+    The column set drifts between seasons, and asking for one that is not
+    there fails the whole read. The answer to that used to be reading the
+    file with no column list at all -- all 372 columns of a season's
+    play-by-play, about a gigabyte once it is a DataFrame, to recover from the
+    absence of one. On a machine with little memory that is the difference
+    between a slow refresh and a process the operating system kills.
+
+    The footer says what is in the file without reading any of it, so the
+    retry can ask for exactly the columns that exist. A caller gets the same
+    frame it would have got from the full read, minus the columns it never
+    asked for.
+    """
+    try:
+        import pyarrow.parquet as pq
+
+        names = set(pq.read_schema(path).names)
+    except Exception:  # noqa: BLE001 - no pyarrow, or not a file it can open
+        return None
+    return [c for c in wanted if c in names]
+
+
 class NflverseSource:
     def __init__(self, client: HttpClient | None = None) -> None:
         self.http = client or HttpClient()
@@ -107,7 +131,7 @@ class NflverseSource:
         try:
             df = pd.read_parquet(dest, columns=cols)
         except Exception:  # noqa: BLE001 - column set drifts between seasons
-            df = pd.read_parquet(dest)
+            df = pd.read_parquet(dest, columns=_present(dest, cols))
         return df
 
     def weekly_release(self, name: str, season: int, *,

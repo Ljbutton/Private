@@ -29,6 +29,7 @@ from sklearn.isotonic import IsotonicRegression
 from ..config import get_config
 from ..util import MARGIN_SD, now_iso
 from .features import MARKET_FEATURES, NUMERIC_FEATURES
+from .modelinfo import load_report as _load_report
 
 MODEL_VERSION = "1.0"
 MIN_TRAIN_GAMES = 400
@@ -429,15 +430,6 @@ def _fit_calibrator(preds: pd.DataFrame):
     return iso
 
 
-def load_report(model_dir: Path | None = None) -> dict | None:
-    # Same search order as load_bundle, or the app would describe one model
-    # while predicting with another.
-    candidates = ([Path(model_dir)] if model_dir else get_config().model_dirs)
-    path = next((d / "training_report.json" for d in candidates
-                 if (d / "training_report.json").exists()), None)
-    if path is None:
-        return None
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
+# Kept importable from here for callers that already do; the definition moved
+# to modelinfo so that reading a JSON report no longer imports scikit-learn.
+load_report = _load_report

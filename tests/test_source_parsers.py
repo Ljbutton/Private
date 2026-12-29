@@ -166,3 +166,45 @@ def test_feed_ids_are_stable_across_fetches():
 def test_malformed_feed_yields_nothing_rather_than_raising():
     assert parse_feed("not xml at all", "Test") == []
     assert parse_feed("", "Test") == []
+
+
+# ------------------------------------------------- play-by-play, column drift
+
+def test_a_missing_column_does_not_cost_the_whole_file(temp_env, monkeypatch):
+    """The retry after a column is missing used to read every column there
+    is -- 372 of them in the real file, about a gigabyte as a DataFrame."""
+    import pandas as pd
+
+    from nflpicker.sources import nflverse
+
+    source = nflverse.NflverseSource()
+    source.cache_dir.mkdir(parents=True, exist_ok=True)
+    dest = source.cache_dir / "pbp_2025.parquet"
+    pd.DataFrame({
+        "game_id": ["a", "b"], "epa": [0.1, -0.2], "posteam": ["KC", "DEN"],
+        # Everything else in the file, which nobody asked for.
+        **{f"unwanted_{i}": [i, i] for i in range(40)},
+    }).to_parquet(dest)
+    monkeypatch.setattr(source.http, "download", lambda *a, **k: dest)
+
+    asked = ["game_id", "epa", "posteam", "a_column_this_season_lacks"]
+    frame = source.play_by_play(2025, columns=asked)
+
+    assert list(frame.columns) == ["game_id", "epa", "posteam"]
+    assert len(frame) == 2
+    assert frame["epa"].tolist() == [0.1, -0.2]
+
+
+def test_a_complete_file_is_read_as_before(temp_env, monkeypatch):
+    import pandas as pd
+
+    from nflpicker.sources import nflverse
+
+    source = nflverse.NflverseSource()
+    source.cache_dir.mkdir(parents=True, exist_ok=True)
+    dest = source.cache_dir / "pbp_2025.parquet"
+    pd.DataFrame({"game_id": ["a"], "epa": [0.3], "extra": [1]}).to_parquet(dest)
+    monkeypatch.setattr(source.http, "download", lambda *a, **k: dest)
+
+    frame = source.play_by_play(2025, columns=["game_id", "epa"])
+    assert list(frame.columns) == ["game_id", "epa"]

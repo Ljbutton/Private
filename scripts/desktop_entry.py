@@ -149,8 +149,23 @@ def selftest() -> int:
               "would open no window", flush=True)
         return 1
 
+    # The modelling pass runs in a worker process, which in a packaged build
+    # is this executable starting itself with a flag. Whether that works, and
+    # whether the bundle carries the libraries the *child* imports, is true in
+    # a checkout and unproven in an installer until something tries it. The
+    # app falls back to running the pass in-process if the worker cannot
+    # start, so a failure here would never show as a crash -- only as an app
+    # that quietly weighs four times what it should. Hence a hard failure.
+    from nflpicker import worker
+
+    worker_ok, worker_detail = worker.selfcheck()
+    if not worker_ok:
+        print(f"selftest FAILED: the modelling worker did not run: {worker_detail}",
+              flush=True)
+        return 1
+
     print(f"selftest ok: {url}/api/state -> {len(payload)} keys, "
-          f"webview renderer usable={usable}", flush=True)
+          f"webview renderer usable={usable}, {worker_detail}", flush=True)
     return 0
 
 
@@ -163,6 +178,15 @@ def main() -> int:
     # Before anything that might write to stdout, including uvicorn's logging
     # setup. See ensure_stdio: in a windowed build there is no stdout at all.
     ensure_stdio(Path(os.environ["NFLPICKER_DATA_DIR"]))
+
+    # The modelling worker: this same executable, run again by the app with a
+    # flag, because a packaged build has no `python -m` to run instead. It
+    # must be answered before anything that opens a window -- a worker is a
+    # background process and should never look like a second copy of the app.
+    if "--worker" in sys.argv:
+        from nflpicker.worker import main as worker_main
+
+        return worker_main(sys.argv[sys.argv.index("--worker") + 1:])
 
     if "--selftest" in sys.argv:
         return selftest()

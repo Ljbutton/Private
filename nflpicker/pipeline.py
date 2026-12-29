@@ -15,15 +15,12 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
-
-import pandas as pd
+from typing import TYPE_CHECKING, Any
 
 from . import db
 from .config import get_config
 from .market.consensus import build_consensus
-from .ml.features import build_features
-from .ml.predict import Predictor
+from .ml import modelinfo
 from .news.impact import tag_items
 from .picks.edges import find_edges
 from .picks.pickem import build_pickem
@@ -31,7 +28,6 @@ from .picks.survivor import plan_survivor
 from .ratings.efficiency import from_epa_frame
 from .ratings.elo import run_elo
 from .ratings.power import build_power_ratings
-from .sim.season import anchor_to_market, simulate_season
 from .sources.base import SourceError
 from .util import (
     current_season,
@@ -41,6 +37,17 @@ from .util import (
     seconds_since,
     to_utc,
 )
+
+# pandas, numpy, scikit-learn and the season simulator are deliberately absent
+# from the imports above. This module is imported by the process that serves
+# the page, and those four cost it 1.4 seconds and about 200 MB before the
+# first request -- to be ready for a modelling pass that most requests never
+# ask for. They are imported inside the handful of methods that use them
+# (the features, the predictor, the simulation), which is where the pass runs.
+# tests/test_light_serving.py fails if they find their way back.
+
+if TYPE_CHECKING:
+    from .ml.predict import Predictor
 
 # How many complete seasons of synthetic history demo mode loads behind the
 # current one.  Five is enough for Elo to converge and for the trainer to have
@@ -103,20 +110,51 @@ def _ago(seconds: float) -> str:
 
 
 class Pipeline:
-    def __init__(self, *, demo: bool | None = None) -> None:
+    def __init__(self, *, demo: bool | None = None, offload: bool = False) -> None:
         self.config = get_config()
         self.demo = self.config.demo if demo is None else demo
         self._predictor: Predictor | None = None
+        # Whether the modelling pass is handed to a worker process instead of
+        # being run here. On for the long-lived process that serves the page,
+        # so it never carries the scientific stack; off for anything one-shot
+        # -- the CLI, the worker itself, the tests -- where "here" is already
+        # a process that is about to exit. See nflpicker/worker.py.
+        self.offload = offload
 
     # ------------------------------------------------------------------ util
     @property
     def predictor(self) -> Predictor:
         if self._predictor is None:
+            from .ml.predict import Predictor
+
             self._predictor = Predictor()
         return self._predictor
 
     def reload_model(self) -> None:
         self._predictor = None
+
+    def _in_worker(self, task: str, result: RefreshResult | None = None, **args):
+        """Run a heavy task in the worker. ``(True, value)`` if it was done there.
+
+        ``(False, None)`` means the helper could not be used and the caller
+        should do the work itself, which is what the app always used to do.
+        An exception raised by the work is re-raised here, so a pass that
+        fails reports the same message it would have in-process.
+        """
+        if not self.offload:
+            return False, None
+        from . import worker
+
+        try:
+            reply = worker.run(task, **args)
+        except worker.WorkerTaskError as exc:
+            raise RuntimeError(str(exc)) from exc
+        except worker.WorkerUnavailable as exc:
+            log.warning("worker unavailable for %s (%s); running it here", task, exc)
+            return False, None
+        if result is not None:
+            result.stages.update(reply.get("records") or {})
+        return True, reply.get("value")
 
     def season(self) -> int:
         if self.config.season_override:
@@ -986,6 +1024,13 @@ class Pipeline:
 
     def _retrain(self, completed: int, new_games: int) -> str:
         """Fit into a scratch directory, keep it only if it holds up."""
+        # The one job heavier than the pass itself: minutes of scikit-learn.
+        done, value = self._in_worker("retrain", completed=completed,
+                                      new_games=new_games)
+        if done:
+            self.reload_model()
+            return str(value or "")
+
         import shutil
         import tempfile
         import warnings
@@ -1031,6 +1076,12 @@ class Pipeline:
     def refresh_stats(self, result: RefreshResult) -> None:
         """Season-to-date EPA. Optional: everything still works without it."""
         start = time.monotonic()
+        # The live path parses a season of play-by-play with pandas and
+        # pyarrow. The demo path is a random number generator and stays here.
+        if not self.demo:
+            done, _ = self._in_worker("stats", result)
+            if done:
+                return
         try:
             if self.demo:
                 from .sources.demo import (
@@ -1063,9 +1114,15 @@ class Pipeline:
                         for r in detail
                     ],
                 )
-                result.record("stats", True,
-                              f"demo EPA for {len(rows)} teams, {len(detail)} game-team rows",
-                              count=len(rows))
+                summary = f"demo EPA for {len(rows)} teams, {len(detail)} game-team rows"
+                result.record("stats", True, summary, count=len(rows))
+                # Logged like the live path logs its own. Without this the
+                # stage had no record of ever having succeeded, so "is it due"
+                # was always yes: the demo regenerated its statistics on every
+                # tick, which moved the fingerprint, which re-ran the whole
+                # pass -- a full recompute a minute on a season that cannot
+                # change.
+                db.log_fetch("stats", True, summary, int((time.monotonic() - start) * 1000))
                 return
             from .sources.nflverse import NflverseSource
 
@@ -1434,6 +1491,30 @@ class Pipeline:
                               skipped=True)
             return {}
 
+        # Everything above is a few indexed aggregates; everything below is
+        # pandas, the model and twenty thousand seasons. This is the line the
+        # serving process does not cross: it has asked the cheap question
+        # itself and hands the expensive answer to a process that will exit.
+        if self.offload:
+            from . import worker
+
+            # One pass at a time, and not the same pass twice: a launch and
+            # the page's first tick can both arrive here before either has
+            # finished, and the second should find the first one's work done
+            # rather than start a second copy of it beside it.
+            with worker.exclusive():
+                if (not force
+                        and list(self.recompute_fingerprint()) == db.get_meta("recompute_mark", None)
+                        and not self.recompute_overdue()):
+                    if result:
+                        result.record("recompute", True,
+                                      "nothing has changed since the last pass",
+                                      skipped=True)
+                    return {}
+                done, value = self._in_worker("recompute", result)
+            if done:
+                return value or {}
+
         consensus = self.latest_consensus(season)
         for g in games:
             row = consensus.get(g["game_id"])
@@ -1467,6 +1548,13 @@ class Pipeline:
         # ---- predictions
         # Features are built over the whole history so rolling form and Elo
         # cross the season boundary, then narrowed to the season on display.
+        #
+        # Imported here, below the gate, and not at the top of the module: a
+        # pass that finds nothing changed returns above without ever loading
+        # pandas, and so does every process that only serves the page.
+        from .ml.features import build_features
+        from .sim.season import anchor_to_market, simulate_season
+
         history = db.query(
             "SELECT * FROM games WHERE season <= ? ORDER BY season, week, kickoff", (season,)
         )
@@ -2028,6 +2116,8 @@ class Pipeline:
         where the ratings land each team, the ratings pulled part of the way
         toward the market's posted win totals, then the real run.
         """
+        from .sim.season import anchor_to_market, simulate_season
+
         as_of_games = [
             g if (int(g.get("season") or 0) < int(season)
                   or int(g.get("week") or 0) < int(week))
@@ -2252,10 +2342,11 @@ class Pipeline:
         would make the term a constant that never moves.
         """
         epa_meta = db.get_meta("team_epa", {}) or {}
-        efficiencies = (
-            from_epa_frame(pd.DataFrame(epa_meta["rows"]))
-            if epa_meta.get("season") == season and epa_meta.get("rows") else {}
-        )
+        efficiencies: dict = {}
+        if epa_meta.get("season") == season and epa_meta.get("rows"):
+            import pandas as pd
+
+            efficiencies = from_epa_frame(pd.DataFrame(epa_meta["rows"]))
         records: dict[str, list[float]] = {}
         played: dict[str, int] = {}
         win_loss: dict[str, list[int]] = {}
@@ -2311,6 +2402,8 @@ class Pipeline:
         the performance view can say so out loud, and the walk-forward numbers in
         the training report remain the honest measure.
         """
+        from .ml.features import build_features
+
         season = season or self.season()
         history = db.query(
             "SELECT * FROM games WHERE season <= ? ORDER BY season, week, kickoff", (season,)
@@ -2577,7 +2670,15 @@ class Pipeline:
             games.get("live"),
             odds.get("n"), odds.get("c"),
             stats.get("n"), stats.get("u"), injuries.get("n"),
-            getattr(self.predictor, "version", "?"),
+            # What the model is, not the model. This used to read
+            # `self.predictor.version`, and reading that unpickles the bundle
+            # -- so the cheap check that decides whether the expensive pass
+            # is needed began by importing scikit-learn. See ml/modelinfo.
+            modelinfo.model_info()["version"],
+            # The code that does the pass. A launch no longer forces one, so
+            # without this an update that changed how something is computed
+            # would show the old build's numbers until new data happened by.
+            _build_mark(),
         )
 
     def recompute_overdue(self) -> bool:
@@ -2662,8 +2763,25 @@ class Pipeline:
             self.purge_demo_data()
         row = db.query_one("SELECT COUNT(*) AS n FROM games")
         if row and row["n"]:
-            return self.refresh(["odds", "news", "recompute"])
+            # The fetches are named, so they run; the pass is left to its own
+            # gate. Naming it used to force it, which made every launch replay
+            # the season twenty thousand times to rewrite the numbers already
+            # on screen -- several seconds of a core on a fast machine, most
+            # of a minute on a slow one, for a window somebody opened to look
+            # at a score. The gate errs towards recomputing: anything the
+            # fetches just brought in moves the fingerprint, an updated build
+            # moves it, and six hours without a pass is a reason on its own.
+            return self.refresh(["odds", "news", "recompute"], force_recompute=False)
         return self.refresh()
+
+
+def _build_mark() -> str:
+    try:
+        from . import __version__, buildinfo
+
+        return f"{__version__}:{buildinfo.build_info().get('commit') or ''}"
+    except Exception:                                         # noqa: BLE001
+        return ""
 
 
 def _demo_prediction_market(pipeline) -> list:
