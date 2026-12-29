@@ -5,11 +5,24 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import math
+import sys
 from typing import Any
 
-import numpy as np
-
 UTC = dt.timezone.utc
+
+
+def _is_array(x) -> bool:
+    """Whether ``x`` is a numpy array, without importing numpy to ask.
+
+    This module is imported by the process that serves the page, and numpy was
+    its one heavy dependency: eighteen megabytes and forty milliseconds, paid
+    before the first request, to support an ``isinstance`` check that is only
+    ever true on the modelling path. If numpy has not been imported by
+    anybody, nothing can be an array of it -- so the question answers itself
+    from ``sys.modules`` and the import stays with the code that needs it.
+    """
+    numpy = sys.modules.get("numpy")
+    return numpy is not None and isinstance(x, numpy.ndarray)
 
 # Standard deviation of NFL final margins around the expected margin.  ~13.2 is
 # the long-run figure from historical scores; it is the single most important
@@ -57,6 +70,19 @@ def to_utc(value: Any) -> dt.datetime | None:
 def iso(value: Any) -> str | None:
     parsed = to_utc(value)
     return parsed.replace(microsecond=0).isoformat() if parsed else None
+
+
+def seconds_since(value: Any) -> float | None:
+    """Seconds between a stored timestamp and now, or None if unparseable.
+
+    Never negative: a timestamp from the future -- a clock adjustment, a row
+    written by a machine an hour ahead -- would otherwise read as "due in the
+    past" and make a scheduled thing run every time it was asked.
+    """
+    when = to_utc(value)
+    if when is None:
+        return None
+    return max(0.0, (now() - when).total_seconds())
 
 
 def hours_between(a: Any, b: Any) -> float | None:
@@ -119,9 +145,14 @@ def prob_to_american(prob: float | None) -> int | None:
 
 
 def american_to_decimal(odds: float | None) -> float | None:
+    """Decimal payout for American odds. Zero is not a price, so it is None —
+    the same guard ``american_to_prob`` already applies, without which a
+    malformed feed sending 0 crashes rather than being ignored."""
     if odds is None:
         return None
     odds = float(odds)
+    if odds == 0:
+        return None
     return 1.0 + (odds / 100.0 if odds > 0 else 100.0 / -odds)
 
 
@@ -161,7 +192,7 @@ def normal_cdf(x):
     ``math.erf`` is scalar-only, and the prediction path evaluates whole slates
     at once, so arrays take the vectorised branch.
     """
-    if isinstance(x, np.ndarray):
+    if _is_array(x):
         from scipy.special import ndtr
 
         return ndtr(x)
@@ -196,7 +227,7 @@ def normal_ppf(p: float) -> float:
 
 def margin_to_win_prob(margin, sd: float = MARGIN_SD):
     """P(team wins) given its projected scoring margin. Accepts arrays."""
-    if isinstance(margin, np.ndarray):
+    if _is_array(margin):
         return normal_cdf(margin / sd)
     return normal_cdf(float(margin) / sd)
 
